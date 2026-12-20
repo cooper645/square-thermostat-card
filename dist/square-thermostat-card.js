@@ -25,6 +25,9 @@ const START = -135; // degrees from 12 o'clock, clockwise
 const SWEEP = 270;
 const CX = 50, CY = 50, R = 27;
 
+/* Accept CSS colours (#hex, rgb(), names) and Home Assistant colour names (red, amber, primary...). */
+const css = (c) => (c && /^[a-z-]+$/.test(c) ? `var(--${c}-color, ${c})` : c);
+
 const fmt = (v, step) => {
   if (v === undefined || v === null || isNaN(v)) return "\u2013";
   const d = step && step < 1 ? 1 : 0;
@@ -38,15 +41,84 @@ class SquareThermostatCard extends HTMLElement {
   }
 
   static getConfigForm() {
+    const color = (name) => ({ name, selector: { ui_color: { include_none: true } } });
+    const corner = (name, title, icon) => ({
+      type: "expandable", name, title, icon,
+      schema: [
+        { type: "grid", name: "", schema: [
+          { name: "icon", selector: { icon: {} } },
+          { name: "label", selector: { text: {} } },
+        ] },
+        color("color"),
+        { name: "entity", selector: { entity: {} } },
+        { type: "grid", name: "", schema: [
+          { name: "active_values", selector: { text: { multiple: true } } },
+          color("active_color"),
+        ] },
+        { type: "grid", name: "", schema: [
+          { name: "boost_entity", selector: { entity: {} } },
+          color("boost_color"),
+        ] },
+        { name: "countdown_entity", selector: { entity: { domain: ["sensor", "input_datetime"] } } },
+        { name: "tap_action", selector: { ui_action: {} } },
+        { name: "hold_action", selector: { ui_action: {} } },
+      ],
+    });
+    const bottomBtn = (name, title, icon) => ({
+      type: "expandable", name, title, icon,
+      schema: [
+        { type: "grid", name: "", schema: [{ name: "icon", selector: { icon: {} } }, color("color")] },
+        { name: "tap_action", selector: { ui_action: {} } },
+        { name: "hold_action", selector: { ui_action: {} } },
+      ],
+    });
+    const LABELS = {
+      entity: "Entity", name: "Title (optional)", dial_mode: "Dial behaviour", confirm_timeout: "Confirm time-out (seconds)",
+      accent_color: "Ring colour", idle_color: "Ring colour when idle", centre_tap: "Tap centre for details",
+      image: "Face image (optional)", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
+      connection_entity: "Connection entity", battery_entity: "Battery entity",
+      icon: "Icon", label: "Label", color: "Colour", active_values: "Active when state is", active_color: "Active colour",
+      boost_entity: "Boosted when on", boost_color: "Boosted colour", countdown_entity: "Countdown (timestamp sensor)",
+      tap_action: "Tap action", hold_action: "Hold action",
+    };
+    const HELP = {
+      dial_mode: "Set: send the new target when you let go. Confirm: turn the dial, then press \u2713.",
+      entity: "", active_values: "Leave empty for on / heat / heating / active / open",
+      countdown_entity: "Shows the time left while this timestamp is in the future",
+      image: "e.g. /local/my-thermostat.png",
+    };
     return {
       schema: [
         { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
-        { name: "image", selector: { text: {} } },
-        { name: "accent_color", selector: { text: {} } },
-        { name: "show_button_icons", selector: { boolean: {} } },
-        { name: "dial_mode", selector: { select: { options: ["set", "confirm"] } } },
-        { name: "centre_tap", selector: { boolean: {} } },
+        { name: "name", selector: { text: {} } },
+        { name: "dial_mode", selector: { select: { mode: "dropdown", options: [
+          { value: "set", label: "Set on release" }, { value: "confirm", label: "Turn, then confirm with \u2713" }] } } },
+        { type: "grid", name: "", schema: [color("accent_color"), color("idle_color")] },
+        { type: "expandable", name: "", title: "Status under the dial", icon: "mdi:wifi", schema: [
+          { name: "connection_entity", selector: { entity: {} } },
+          { name: "battery_entity", selector: { entity: { domain: "sensor", device_class: "battery" } } },
+        ] },
+        { type: "expandable", name: "buttons", title: "Buttons", icon: "mdi:gesture-tap-button", schema: [
+          corner("top_left", "Top left", "mdi:arrow-top-left"),
+          corner("top_right", "Top right", "mdi:arrow-top-right"),
+          bottomBtn("left", "Bottom left (\u21b6)", "mdi:undo-variant"),
+          bottomBtn("middle", "Bottom middle (\u2630)", "mdi:menu"),
+          bottomBtn("right", "Bottom right (\u2713)", "mdi:check-bold"),
+        ] },
+        { type: "expandable", name: "", title: "Advanced", icon: "mdi:tune", schema: [
+          { type: "grid", name: "", schema: [
+            { name: "min", selector: { number: { mode: "box", step: 0.5 } } },
+            { name: "max", selector: { number: { mode: "box", step: 0.5 } } },
+            { name: "step", selector: { number: { mode: "box", step: 0.1, min: 0.1 } } },
+            { name: "confirm_timeout", selector: { number: { mode: "box", min: 3, max: 120 } } },
+          ] },
+          { name: "centre_tap", default: true, selector: { boolean: {} } },
+          { name: "image", selector: { text: {} } },
+          { name: "show_button_icons", selector: { boolean: {} } },
+        ] },
       ],
+      computeLabel: (s) => LABELS[s.name] ?? undefined,
+      computeHelper: (s) => HELP[s.name] || undefined,
     };
   }
 
@@ -57,6 +129,12 @@ class SquareThermostatCard extends HTMLElement {
       const user = (config.buttons || {})[k];
       if (user === false) continue;
       if (user || DEFAULT_BUTTONS[k]) buttons[k] = { ...(DEFAULT_BUTTONS[k] || {}), ...(user || {}) };
+    }
+    if (!buttons.bottom && (config.connection_entity || config.battery_entity)) {
+      buttons.bottom = { tap_action: { action: "none" }, status: [
+        ...(config.connection_entity ? [{ entity: config.connection_entity }] : []),
+        ...(config.battery_entity ? [{ entity: config.battery_entity, type: "battery" }] : []),
+      ] };
     }
     this._config = {
       accent_color: "#f5a623",
@@ -304,6 +382,14 @@ class SquareThermostatCard extends HTMLElement {
           this._clearStaged();
           return;
         }
+        if (this._staged !== undefined && key === "right" && (b.tap_action?.action ?? "none") === "none") {
+          this._hass.callService("climate", "set_temperature", { entity_id: this._config.entity, temperature: this._staged });
+          this._pending = this._staged;
+          clearTimeout(this._pendingTimer);
+          this._pendingTimer = setTimeout(() => { this._pending = undefined; this._update(); }, 8000);
+          this._clearStaged();
+          return;
+        }
         const tap = this._resolve(b.tap_action);
         if (tap?.action === "menu") this._openMenu(tap, actionCfg.entity);
         else this._fire("hass-action", { config: { ...actionCfg, tap_action: tap }, action: "tap" });
@@ -400,9 +486,9 @@ class SquareThermostatCard extends HTMLElement {
         label = it.show_state ? (st ?? "") : "";
       }
       icon.setAttribute("icon", ic);
-      icon.style.color = col;
+      icon.style.color = css(col);
       txt.textContent = label;
-      txt.style.color = col;
+      txt.style.color = css(col);
       txt.style.display = label ? "" : "none";
     });
   }
@@ -454,7 +540,7 @@ class SquareThermostatCard extends HTMLElement {
     const accent = off ? "#7a7a7a" : action === "heating" || action === "heat" ? c.accent_color : c.idle_color || "#c9903a";
     const ang = this._angleFor(isNaN(target) ? min : target);
     e.value.setAttribute("d", this._arc(START, Math.max(START + 0.01, ang)));
-    e.value.setAttribute("stroke", accent);
+    e.value.setAttribute("stroke", css(accent));
     e.value.style.opacity = off ? "0.35" : "1";
     const [kx, ky] = this._pt(ang);
     e.knob.setAttribute("cx", kx);
@@ -464,15 +550,15 @@ class SquareThermostatCard extends HTMLElement {
     const sup = "\u00b0";
     if (this._preview !== undefined || this._staged !== undefined) {
       e.label.textContent = "Set to";
-      e.label.style.color = accent;
+      e.label.style.color = css(accent);
       e.big.innerHTML = `${fmt(target, step)}<sup>${sup}</sup>`;
       e.sub.textContent = this._staged !== undefined && this._preview === undefined
-        ? (c.confirm_hint ?? "Tap \u2713 to boost")
+        ? (c.confirm_hint ?? "Tap \u2713 to set")
         : `Now ${fmt(a.current_temperature, 0.1)}\u00b0`;
     } else {
       const labels = { heating: "Heating", cooling: "Cooling", idle: "Idle", off: "Off", preheating: "Preheat" };
       e.label.textContent = off ? "Off" : labels[action] || (action || s.state);
-      e.label.style.color = off ? "#555" : accent;
+      e.label.style.color = off ? "#555" : css(accent);
       e.big.innerHTML = `${fmt(a.current_temperature, 0.1)}<sup>${sup}</sup>`;
       e.sub.textContent = off ? "" : `Set ${fmt(target, step)}\u00b0`;
     }
@@ -483,19 +569,21 @@ class SquareThermostatCard extends HTMLElement {
       const icon = el.querySelector("ha-icon");
       let color = b.color || "rgba(255,255,255,0.75)";
       const cd = el.querySelector(".cd");
-      if (b.color_rules) {
-        const hit = b.color_rules.find((r) => this._ruleMatch(r));
-        if (hit) color = hit.color;
-      } else if (b.entity) {
+      const ruleHit = b.color_rules?.find((r) => this._ruleMatch(r));
+      if (b.boost_entity && this._hass.states[b.boost_entity]?.state === "on") {
+        color = b.boost_color || "#e53935";
+      } else if (ruleHit) {
+        color = ruleHit.color;
+      } else if (b.entity && !b.color_rules) {
         const so = this._hass.states[b.entity];
         const st = b.attribute ? so?.attributes?.[b.attribute] : so?.state;
-        const active = (b.active_values || ["on", "heat", "heating", "active", "open"]).includes(st);
-        color = active ? b.active_color || "#e53935" : b.color || "rgba(255,255,255,0.75)";
+        const vals = b.active_values?.length ? b.active_values : ["on", "heat", "heating", "active", "open"];
+        if (vals.includes(st)) color = b.active_color || "#f5a623";
       }
-      icon.style.color = color;
+      icon.style.color = css(color);
       if (cd) {
         cd.textContent = (b.countdown_entity ? this._countdown(b.countdown_entity) : "") || b.label || "";
-        cd.style.color = color;
+        cd.style.color = css(color);
       }
     }
   }
