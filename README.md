@@ -182,6 +182,10 @@ buttons:
 
 Many integrations offer their own boost actions. Use those in place of the example scripts.
 
+## How this was made
+
+This card was designed and built by [@cooper645](https://github.com/cooper645) together with [Claude](https://claude.ai), Anthropic's AI assistant. Claude wrote and tested the code, the visual editor and this README to cooper645's design and feedback. Every change was checked on a real Home Assistant setup before release. Issues and pull requests are welcome.
+
 ## Licence
 
 MIT. This project is not affiliated with or endorsed by any thermostat manufacturer.
