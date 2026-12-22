@@ -8,6 +8,7 @@ A square, wall-thermostat-style card for Home Assistant. It has a draggable targ
 - Drag the ring to set the target. You can send the new target straight away, or turn the dial and then confirm with ✓
 - Corner buttons change colour with state (for example grey = idle, amber = on, red = boosted) and can show a countdown
 - A status pill shows whether the device is connected and how much battery it has left
+- Shows the next scheduled change in the centre, and tapping the centre shows the schedule (Now / Next / Later) for heating and hot water
 - Menus appear on top of the card face (YAML): pick a boost length, ask "Are you sure?" before an action, or run several actions in one tap
 - Draws its own face by default, or uses an image you supply
 - Plain JavaScript with no build step and no dependencies
@@ -39,7 +40,8 @@ Edit a dashboard, choose **Add card**, then search for **Square Thermostat Card*
 5. **Buttons:** each one has its own section.
    - *Top left and top right:* icon, label (for example "Boost"), resting colour, an entity whose state makes it **active** (with the active colour), an entity that marks it as **boosted** (with the boosted colour), a **countdown** timestamp sensor that shows the time left, and tap and hold actions.
    - *Bottom row (↶ ☰ ✓):* icon, colour, and tap and hold actions. Any standard action works, including calling a script or service.
-6. **Advanced:** min, max and step for the ring, the confirm time-out, tap-centre-for-details, and a face image.
+6. **Schedule:** optional. Pick sensors that have `Now`, `Next` and `Later` attributes, such as the Hive integration's thermostat and hot water mode sensors. The centre then shows the next change ("Next 7° at 21:15"), and tapping the centre shows the full Now / Next / Later list.
+7. **Advanced:** min, max and step for the ring, the confirm time-out, tap-centre-for-details, and a face image.
 
 A typical heating and hot water setup:
 
@@ -59,7 +61,9 @@ Every visual-editor setting is also a YAML option.
 | `dial_mode` | `set` | `set` sends the new target when you let go. `confirm` holds it until you press ✓ (or run any action that uses `$target`, see below) |
 | `confirm_timeout` | `20` | In `confirm` mode, how many seconds a held target waits before it is dropped |
 | `confirm_hint` | `Tap ✓ to set` | Text shown under a held target |
-| `centre_tap` | `true` | Tapping the centre opens the entity's more-info dialog. Set to `false` to turn this off |
+| `centre_tap` | `more-info`, or `schedule` when a schedule is set | What tapping the centre does: `more-info`, `schedule` or `none` (`true`/`false` also work) |
+| `schedule` | – | List of entities with `Now` / `Next` / `Later` attributes (`"18 °C : 17:00 - 21:15"` or `"ON : 06:30 - 08:30"`). Each item is an entity ID or `{entity, name}` |
+| `show_next` | `true` | Show the first schedule's next change under the target |
 | `min` / `max` / `step` | from the entity | Limits of the ring |
 | `accent_color` / `idle_color` | amber / bronze | Ring colour while heating and while idle |
 | `connection_entity`, `battery_entity` | – | Quick way to show the status pill under the dial |
