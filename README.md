@@ -4,6 +4,10 @@ A square, wall-thermostat-style card for Home Assistant. It has a draggable targ
 
 ![Preview](images/preview.png)
 
+Tap the centre to see the heating and hot water schedule:
+
+![Next scheduled change in the centre, and the schedule view](images/schedule.png)
+
 - Stays square at any width, so it suits phones, tablets and wall panels
 - Drag the ring to set the target. You can send the new target straight away, or turn the dial and then confirm with ✓
 - Corner buttons change colour with state (for example grey = idle, amber = on, red = boosted) and can show a countdown
