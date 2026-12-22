@@ -4,7 +4,7 @@
  * read-out and configurable buttons. Draws its own face, or uses an image.
  * MIT licence.
  */
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 const DEFAULT_BUTTONS = {
   left: { icon: "mdi:undo-variant", color: "#e5483d", tap_action: { action: "none" } },
@@ -74,8 +74,8 @@ class SquareThermostatCard extends HTMLElement {
     });
     const LABELS = {
       entity: "Entity", name: "Title (optional)", dial_mode: "Dial behaviour", confirm_timeout: "Confirm time-out (seconds)",
-      accent_color: "Ring colour", idle_color: "Ring colour when idle", centre_tap: "Tap centre for details",
-      image: "Face image (optional)", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
+      accent_color: "Ring colour", idle_color: "Ring colour when idle", centre_tap: "Tapping the centre",
+      image: "Face image (optional)", schedule: "Schedule entities", show_next: "Show next change in the centre", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
       connection_entity: "Connection entity", battery_entity: "Battery entity",
       icon: "Icon", label: "Label", color: "Colour", active_values: "Active when state is", active_color: "Active colour",
       boost_entity: "Boosted when on", boost_color: "Boosted colour", countdown_entity: "Countdown (timestamp sensor)",
@@ -86,6 +86,7 @@ class SquareThermostatCard extends HTMLElement {
       entity: "", active_values: "Leave empty for on / heat / heating / active / open",
       countdown_entity: "Shows the time left while this timestamp is in the future",
       image: "e.g. /local/my-thermostat.png",
+      schedule: "Entities with Now / Next / Later attributes (e.g. Hive's thermostat and hot water mode sensors). Tap the centre to see them.",
     };
     return {
       schema: [
@@ -97,6 +98,10 @@ class SquareThermostatCard extends HTMLElement {
         { type: "expandable", name: "", title: "Status under the dial", icon: "mdi:wifi", schema: [
           { name: "connection_entity", selector: { entity: {} } },
           { name: "battery_entity", selector: { entity: { domain: "sensor", device_class: "battery" } } },
+        ] },
+        { type: "expandable", name: "", title: "Schedule", icon: "mdi:calendar-clock", schema: [
+          { name: "schedule", selector: { entity: { multiple: true } } },
+          { name: "show_next", default: true, selector: { boolean: {} } },
         ] },
         { type: "expandable", name: "buttons", title: "Buttons", icon: "mdi:gesture-tap-button", schema: [
           corner("top_left", "Top left", "mdi:arrow-top-left"),
@@ -112,7 +117,8 @@ class SquareThermostatCard extends HTMLElement {
             { name: "step", selector: { number: { mode: "box", step: 0.1, min: 0.1 } } },
             { name: "confirm_timeout", selector: { number: { mode: "box", min: 3, max: 120 } } },
           ] },
-          { name: "centre_tap", default: true, selector: { boolean: {} } },
+          { name: "centre_tap", selector: { select: { mode: "dropdown", options: [
+            { value: "more-info", label: "Show details" }, { value: "schedule", label: "Show schedule" }, { value: "none", label: "Nothing" }] } } },
           { name: "image", selector: { text: {} } },
           { name: "show_button_icons", selector: { boolean: {} } },
         ] },
@@ -223,6 +229,15 @@ class SquareThermostatCard extends HTMLElement {
         .big { font-size: 9.4cqw; font-weight: 600; color: #1d1d1d; line-height: 1.05; font-variant-numeric: tabular-nums; }
         .big sup { font-size: 4cqw; font-weight: 500; vertical-align: top; margin-left: 0.4cqw; }
         .sub { font-size: 3.4cqw; color: #2e2e2e; line-height: 1; }
+        .nx { font-size: 2.7cqw; color: #4a4a4a; line-height: 1; margin-top: 0.9cqw; white-space: nowrap; }
+        .nx:empty { display: none; }
+        .menu .sch { width: 74cqw; display: flex; flex-direction: column; gap: 1.6cqw; margin-bottom: 1cqw; }
+        .menu .sh { color: rgba(255,255,255,0.6); font-size: 3.2cqw; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; margin-top: 1cqw; }
+        .menu .sr { display: grid; grid-template-columns: 13cqw 1fr auto; align-items: baseline; color: #fff; font-size: 3.9cqw; font-variant-numeric: tabular-nums; }
+        .menu .sr .k { color: rgba(255,255,255,0.55); font-size: 3.2cqw; }
+        .menu .sr .v { font-weight: 600; }
+        .menu .sr .t { color: rgba(255,255,255,0.8); }
+        .menu .sr.now .v { color: #f5a623; }
         .btn { position: absolute; transform: translate(-50%, -50%); width: 15cqw; height: 15cqw; border-radius: 50%;
                display: flex; align-items: center; justify-content: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
         .btn:active { background: rgba(255,255,255,0.08); }
@@ -258,7 +273,7 @@ class SquareThermostatCard extends HTMLElement {
             <circle class="knobdot" r="3.1" fill="#ffffff" stroke="rgba(0,0,0,0.25)" stroke-width="0.6"/>
           </svg>
           ${c.name ? `<div class="name">${c.name}</div>` : ""}
-          <div class="centre"><div class="label"></div><div class="big"></div><div class="sub"></div></div>
+          <div class="centre"><div class="label"></div><div class="big"></div><div class="sub"></div><div class="nx"></div></div>
           ${Object.entries(c.buttons).map(([k, b]) => {
             const [x, y] = POS[k];
             const corner = k.startsWith("top");
@@ -285,13 +300,18 @@ class SquareThermostatCard extends HTMLElement {
       ring: root.querySelector(".ring"),
       btns: [...root.querySelectorAll(".btn")],
       menu: root.querySelector(".menu"),
+      nx: root.querySelector(".nx"),
     };
     this._els.menu.addEventListener("click", (ev) => { if (ev.target === this._els.menu) this._closeMenu(); });
     this._wireDrag();
     this._wireButtons();
-    if (c.centre_tap !== false) {
+    const tap = this._centreTap();
+    if (tap !== "none") {
       this._els.centre.style.cursor = "pointer";
-      this._els.centre.addEventListener("click", () => this._fire("hass-more-info", { entityId: c.entity }));
+      this._els.centre.addEventListener("click", () => {
+        if (this._centreTap() === "schedule") this._openSchedule();
+        else this._fire("hass-more-info", { entityId: c.entity });
+      });
     }
     this._built = true;
   }
@@ -411,6 +431,65 @@ class SquareThermostatCard extends HTMLElement {
       return v;
     };
     return walk(action);
+  }
+
+  _schedules() {
+    return (this._config.schedule || []).map((x) => (typeof x === "string" ? { entity: x } : x)).filter((x) => x?.entity);
+  }
+
+  _centreTap() {
+    const v = this._config.centre_tap;
+    if (v === false || v === "none") return "none";
+    if (v === "schedule" || (v === undefined && this._schedules().length)) return "schedule";
+    return "more-info";
+  }
+
+  /* Read a "Now" / "Next" / "Later" attribute like "18 \u00b0C : 17:00 - 21:15" or "ON : 06:30 - 08:30". */
+  _slot(entity, key) {
+    const raw = this._hass?.states[entity]?.attributes?.[key];
+    if (raw == null || raw === "") return null;
+    const m = String(raw).match(/^(.*?)\s*:\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/);
+    if (!m) return { value: String(raw), from: "", to: "" };
+    let v = m[1].trim().replace(/\s*\u00b0\s*C$/i, "\u00b0").replace(/^\d+(\.\d+)?$/, "$&\u00b0");
+    if (/^on$/i.test(v)) v = "On";
+    if (/^off$/i.test(v)) v = "Off";
+    return { value: v, from: m[2], to: m[3] };
+  }
+
+  _openSchedule() {
+    const m = this._els.menu;
+    m.innerHTML = "";
+    const t = document.createElement("div");
+    t.className = "mt";
+    t.textContent = this._config.schedule_title || "Schedule";
+    m.appendChild(t);
+    const box = document.createElement("div");
+    box.className = "sch";
+    for (const sc of this._schedules()) {
+      const so = this._hass.states[sc.entity];
+      const h = document.createElement("div");
+      h.className = "sh";
+      h.textContent = sc.name || (so?.attributes?.friendly_name || sc.entity).replace(/\s*mode$/i, "");
+      box.appendChild(h);
+      for (const [key, lab] of [["Now", "Now"], ["Next", "Next"], ["Later", "Later"]]) {
+        const sl = this._slot(sc.entity, key);
+        if (!sl) continue;
+        const r = document.createElement("div");
+        r.className = "sr" + (key === "Now" ? " now" : "");
+        r.innerHTML = `<span class="k"></span><span class="v"></span><span class="t"></span>`;
+        r.children[0].textContent = lab;
+        r.children[1].textContent = sl.value;
+        r.children[2].textContent = sl.from ? `${sl.from} \u2013 ${sl.to}` : "";
+        box.appendChild(r);
+      }
+    }
+    m.appendChild(box);
+    const c = document.createElement("div");
+    c.className = "opt close";
+    c.textContent = "Close";
+    c.addEventListener("click", (ev) => { ev.stopPropagation(); this._closeMenu(); });
+    m.appendChild(c);
+    m.classList.add("open");
   }
 
   _clearStaged(update = true) {
@@ -558,10 +637,13 @@ class SquareThermostatCard extends HTMLElement {
     } else {
       const labels = { heating: "Heating", cooling: "Cooling", idle: "Idle", off: "Off", preheating: "Preheat" };
       e.label.textContent = off ? "Off" : labels[action] || (action || s.state);
-      e.label.style.color = off ? "#555" : css(accent);
+      e.label.style.color = off ? "#7a7a7a" : action === "heating" || action === "heat" ? css(c.heating_label_color || "#d9480f") : "#3a3a3a";
       e.big.innerHTML = `${fmt(a.current_temperature, 0.1)}<sup>${sup}</sup>`;
       e.sub.textContent = off ? "" : `Set ${fmt(target, step)}\u00b0`;
     }
+    const sch = this._schedules()[0];
+    const nx = this._preview === undefined && this._staged === undefined && c.show_next !== false && sch ? this._slot(sch.entity, "Next") : null;
+    e.nx.textContent = nx ? `Next ${nx.value} at ${nx.from}` : "";
 
     for (const el of e.btns) {
       const b = c.buttons[el.dataset.key];
