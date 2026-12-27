@@ -2,6 +2,8 @@
 
 A square, wall-thermostat-style card for Home Assistant. It has a draggable target ring, a large read-out in the centre and up to six configurable buttons. Buttons can show state colours, boost countdowns and pop-up menus. **Everything common can be set up in the visual editor, with no YAML needed.**
 
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFD24A?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/cooper645)
+
 ![Preview](images/preview.png)
 
 Tap the centre to see the heating and hot water schedule:
@@ -193,6 +195,10 @@ Many integrations offer their own boost actions. Use those in place of the examp
 ## How this was made
 
 This card was designed and built by [@cooper645](https://github.com/cooper645) together with [Claude](https://claude.ai), Anthropic's AI assistant. Claude wrote and tested the code, the visual editor and this README to cooper645's design and feedback. Every change was checked on a real Home Assistant setup before release. Issues and pull requests are welcome.
+
+## Support
+
+Free for everyone, with no adverts. If you find it useful, you can [buy me a coffee](https://buymeacoffee.com/cooper645).
 
 ## Licence
 
