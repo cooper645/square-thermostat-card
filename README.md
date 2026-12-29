@@ -1,6 +1,6 @@
 # Square Thermostat Card
 
-A square, wall-thermostat-style card for Home Assistant. It has a draggable target ring, a large read-out in the centre and up to six configurable buttons. Buttons can show state colours, boost countdowns and pop-up menus. **Everything common can be set up in the visual editor, with no YAML needed.**
+A square, wall-thermostat-style card for Home Assistant. It has a draggable target ring, a large read-out in the centre and up to six configurable buttons. Buttons can show state colours, boost countdowns and pop-up menus. **It sets itself up from your thermostat when you add it, and everything can be changed in the visual editor, menus included.**
 
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFD24A?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/cooper645)
 
@@ -10,51 +10,72 @@ Tap the centre to see the heating and hot water schedule:
 
 ![Next scheduled change in the centre, and the schedule view](images/schedule.png)
 
+- Sets itself up: with [Hive](#hive) you get boost menus, countdowns, schedule and status straight away. Other thermostats get menus for the modes and presets they offer
 - Stays square at any width, so it suits phones, tablets and wall panels
 - Drag the ring to set the target. You can send the new target straight away, or turn the dial and then confirm with ✓
 - Corner buttons change colour with state (for example grey = idle, amber = on, red = boosted) and can show a countdown
 - A status pill shows whether the device is connected and how much battery it has left
 - Shows the next scheduled change in the centre, and tapping the centre shows the schedule (Now / Next / Later) for heating and hot water
-- Menus appear on top of the card face (YAML): pick a boost length, ask "Are you sure?" before an action, or run several actions in one tap
+- Menus appear on top of the card face : pick a boost length, ask "Are you sure?" before an action, or run several actions in one tap
 - Draws its own face by default, or uses an image you supply
 - Plain JavaScript with no build step and no dependencies
 
 ## Installation
 
-### Through the Marketplace (custom repository)
+### Through the Marketplace
+
+1. In Home Assistant, open the **Marketplace** and search for **Square Thermostat Card**.
+2. Download it, then refresh your browser.
 
 [![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=cooper645&repository=square-thermostat-card&category=plugin)
 
-Or add it by hand:
-1. In Home Assistant, open **Marketplace → ⋮ → Custom repositories**.
-2. Add `https://github.com/cooper645/square-thermostat-card` and choose the category **Dashboard**.
-3. Install **Square Thermostat Card**, then refresh your browser.
+If it doesn't show up in the search, add it by hand: **Marketplace → ⋮ → Custom repositories**, enter `https://github.com/cooper645/square-thermostat-card` and choose the category **Dashboard**.
 
 ### Manually
 1. Download `square-thermostat-card.js` from the [latest release](https://github.com/cooper645/square-thermostat-card/releases/latest) and copy it to `/config/www/square-thermostat-card/`.
 2. Go to **Settings → Dashboards → ⋮ → Resources** and add `/local/square-thermostat-card/square-thermostat-card.js` as a **JavaScript module**.
 3. Refresh your browser. In the Companion app, use **Settings → Companion app → Debugging → Reset frontend cache**.
 
-## Setting it up in the visual editor
+## Adding the card
 
-Edit a dashboard, choose **Add card**, then search for **Square Thermostat Card**.
+Edit a dashboard, choose **Add card**, then either pick your thermostat and choose **Square Thermostat Card** from the suggestions, or search for the card by name. The card looks at your thermostat and fills in what it can:
+
+| | What you get |
+|---|---|
+| **Hive** | Boost menus for heating and hot water, boost countdowns, "back to schedule" and "turn off" menus, the schedule, connection and battery. See [Hive](#hive) |
+| **Any other thermostat** | ☰ opens a menu of its modes, and a corner button opens its presets if it has any. Battery, connection and hot water are added when they belong to the same device |
+
+Everything it fills in is normal card config, so you can change any of it. If you pick a different thermostat, the automatic parts follow and anything you changed stays.
+
+**Already using the card?** Nothing changes until you ask. Open the card's editor and press **Set up from Hive** (or **Set up for me**). This replaces the card's current buttons, status and schedule.
+
+### Hive
+
+For the full set of features, use the [**Hive Custom Component**](https://github.com/Pyhass/Hive-Custom-Component). It replaces Home Assistant's built-in Hive integration and adds the sensors this card uses for boost countdowns, the schedule and the connection status.
+
+The built-in Hive integration works too: you still get the boost, schedule and off menus and the battery, but not those three extras. If you install the custom component later, open the card's editor and press **Set up from Hive** to add them.
+
+The card finds Hive's entities by their internal IDs, so it doesn't matter if you've renamed them.
+
+## Changing it in the visual editor
 
 1. **Entity:** pick your thermostat (any `climate` entity).
 2. **Dial behaviour:** choose **Set on release**, or **Turn, then confirm with ✓**. With the second option, nothing is sent until you press ✓, and if you don't press it within the time-out the dial goes back to the current setting. ↶ undoes a turn you haven't confirmed.
 3. **Ring colour** and **Ring colour when idle:** pick from the Home Assistant colour list.
 4. **Status under the dial:** optional. Pick a connection entity, a battery sensor, or both.
 5. **Buttons:** each one has its own section.
-   - *Top left and top right:* icon, label (for example "Boost"), resting colour, an entity whose state makes it **active** (with the active colour), an entity that marks it as **boosted** (with the boosted colour), a **countdown** timestamp sensor that shows the time left, and tap and hold actions.
-   - *Bottom row (↶ ☰ ✓):* icon, colour, and tap and hold actions. Any standard action works, including calling a script or service.
-6. **Schedule:** optional. Pick sensors that have `Now`, `Next` and `Later` attributes, such as the Hive integration's thermostat and hot water mode sensors. The centre then shows the next change ("Next 7° at 21:15"), and tapping the centre shows the full Now / Next / Later list.
+   - *Top left and top right:* icon, label (for example "Boost"), resting colour, an entity whose state makes it **active** (with the active colour), an entity that marks it as **boosted** (with the boosted colour), a **countdown** timestamp sensor that shows the time left, and what tapping and holding do.
+   - *Bottom row (↶ ☰ ✓):* icon, colour, and what tapping and holding do.
+   - *When tapped* is either **Do one thing** (any standard action, including calling a script or service) or **Open a menu**. For a menu, set a title and press **Add** for each button in it. A menu button can run several actions in a row, and you can drag the buttons to reorder them.
+6. **Schedule:** optional. Pick sensors that have `Now`, `Next` and `Later` attributes, such as the thermostat and hot water mode sensors from the Hive Custom Component. The centre then shows the next change ("Next 7° at 21:15"), and tapping the centre shows the full Now / Next / Later list.
 7. **Advanced:** min, max and step for the ring, the confirm time-out, tap-centre-for-details, and a face image.
 
-A typical heating and hot water setup:
+A typical heating and hot water setup, for thermostats the card can't fill in by itself:
 
 | Button | Icon | Active when | Boosted when | Countdown | Tap |
 |---|---|---|---|---|---|
-| Top left | `mdi:water` | your hot water entity | its boost sensor | boost end time | run a hot water boost script |
-| Top right | `mdi:radiator` | the thermostat (`heating`) | its boost sensor | boost end time | run a heating boost script |
+| Top left | `mdi:water` | your hot water entity | its boost sensor | boost end time | a menu of boost lengths |
+| Top right | `mdi:radiator` | the thermostat (`heating`) | its boost sensor | boost end time | a menu of boost lengths |
 
 ## Card options (YAML)
 
@@ -63,6 +84,7 @@ Every visual-editor setting is also a YAML option.
 | Option | Default | Description |
 |---|---|---|
 | `entity` | **required** | A `climate` entity |
+| `setup` | – | `auto` fills in everything the card can work out from the thermostat. Anything else you write in the config wins over it |
 | `name` | – | Small title at the top of the face |
 | `dial_mode` | `set` | `set` sends the new target when you let go. `confirm` holds it until you press ✓ (or run any action that uses `$target`, see below) |
 | `confirm_timeout` | `20` | In `confirm` mode, how many seconds a held target waits before it is dropped |
@@ -95,7 +117,9 @@ Positions: `top_left`, `top_right`, `left`, `middle`, `right` (the bottom row), 
 | `status` | Turns the button into a status pill (see below) |
 | `mask` | A background colour behind the button, for hiding marks printed on an `image` |
 
-## Menus (YAML)
+## Menus in YAML
+
+Menus can be built in the visual editor. In YAML they look like this:
 
 ```yaml
 tap_action:
@@ -117,7 +141,7 @@ tap_action:
         - { action: perform-action, perform_action: water_heater.turn_off, target: { entity_id: water_heater.tank } }
 ```
 
-`$target` anywhere in a button action or a menu is replaced with the target from the ring. That is the held target in `confirm` mode, otherwise the current setpoint. Opening a menu-based button in the visual editor leaves its menu unchanged, as long as you don't change that button's tap action.
+`$target` anywhere in a button action or a menu is replaced with the target from the ring. That is the held target in `confirm` mode, otherwise the current setpoint.
 
 ## Status pill (YAML)
 
@@ -132,6 +156,14 @@ buttons:
         ok_values: [Online]                       # default: on, online, connected, home
       - entity: sensor.thermostat_battery
         type: battery                             # icon follows the level; red at or below `low` (20)
+```
+
+The shortest YAML setup is `setup: auto`:
+
+```yaml
+type: custom:square-thermostat-card
+entity: climate.thermostat
+setup: auto
 ```
 
 ## Full YAML example: heating and hot water with boost menus
