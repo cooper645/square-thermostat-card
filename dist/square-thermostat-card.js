@@ -4,7 +4,7 @@
  * read-out and configurable buttons. Draws its own face, or uses an image.
  * MIT licence.
  */
-const VERSION = "1.1.1";
+const VERSION = "1.2.0";
 
 const DEFAULT_BUTTONS = {
   left: { icon: "mdi:undo-variant", color: "#e5483d", tap_action: { action: "none" } },
@@ -34,102 +34,248 @@ const fmt = (v, step) => {
   return Number(v).toFixed(d);
 };
 
+/* ---------- automatic setup ----------
+ * Works out a full card config for a thermostat: Hive gets boost menus,
+ * countdowns, schedule and status; anything else gets what its entities offer. */
+const MODE_LABELS = { off: "Off", heat: "Heat", cool: "Cool", heat_cool: "Heat / cool", auto: "Auto", dry: "Dry", fan_only: "Fan only" };
+const pretty = (s) => (s = String(s).replace(/_/g, " "), s.charAt(0).toUpperCase() + s.slice(1));
+const call = (perform_action, entity_id, data) => ({
+  action: "perform-action", perform_action, target: { entity_id }, ...(data ? { data } : {}),
+});
+/* Some Hive actions take the entity as a normal field instead of a target. */
+const callData = (perform_action, data) => ({ action: "perform-action", perform_action, data });
+const sameJson = (a, b) => {
+  const norm = (v) => (Array.isArray(v) ? v.map(norm)
+    : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => [k, norm(v[k])]))
+    : v);
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+};
+
+/* Entity IDs can be renamed, so Hive's entities are found by their unique IDs. */
+async function hiveEntities(hass) {
+  const ids = Object.values(hass.entities || {}).filter((e) => e.platform === "hive").map((e) => e.entity_id);
+  if (!ids.length || !hass.callWS) return [];
+  try {
+    const found = await hass.callWS({ type: "config/entity_registry/get_entries", entity_ids: ids });
+    return Object.values(found).filter((e) => e && !e.disabled_by && hass.states[e.entity_id]);
+  } catch (err) {
+    return [];
+  }
+}
+
+function hiveConfig(hass, entity, all) {
+  const me = all.find((e) => e.entity_id === entity);
+  if (!me) return undefined;
+  const uid = (e) => String(e.unique_id || "");
+  const isType = (e, type) => uid(e).endsWith(`-${type}`);
+  const sibling = (base, type, domain) => base && all.find((e) =>
+    e.entity_id.startsWith(`${domain}.`) && uid(e) === `${uid(base).replace(/-[^-]+$/, "")}-${type}`)?.entity_id;
+  const onDevice = (type) => me.device_id && all.find((e) => e.device_id === me.device_id && isType(e, type))?.entity_id;
+  const heaters = all.filter((e) => e.entity_id.startsWith("water_heater."));
+  const zones = all.filter((e) => e.entity_id.startsWith("climate.") && isType(e, "heating"));
+  const waterEntry = heaters.find((e) => me.device_id && e.device_id === me.device_id)
+    || (heaters.length === 1 && zones.length === 1 && zones[0] === me ? heaters[0] : undefined);
+  const water = waterEntry?.entity_id;
+
+  const heatEnds = sibling(me, "Heating_Boost-end", "sensor");
+  const waterEnds = sibling(waterEntry, "Hotwater_Boost-end", "sensor");
+  const extended = all.some((e) => uid(e).endsWith("_Boost-end"));
+  /* Only the custom component adds the Now / Next / Later attributes. */
+  const schedule = !extended ? [] : [
+    { entity: sibling(me, "Heating_Mode", "sensor"), name: "Heating" },
+    { entity: sibling(waterEntry, "Hotwater_Mode", "sensor"), name: "Hot water" },
+  ].filter((x) => x.entity);
+
+  const a = hass.states[entity]?.attributes || {};
+  const warm = Math.min(a.max_temp ?? 32, Math.max(a.min_temp ?? 5, 22.5));
+  const heatOn = (time_period, temperature) => call("hive.boost_heating_on", entity, { time_period, temperature });
+  const heatOff = callData("hive.boost_heating_off", { entity_id: entity });
+  const waterOn = (time_period) => callData("hive.boost_hot_water", { entity_id: water, time_period, on_off: "on" });
+  const waterOff = callData("hive.boost_hot_water", { entity_id: water, on_off: "off", time_period: "00:30:00" });
+  const mode = (hvac_mode) => call("climate.set_hvac_mode", entity, { hvac_mode });
+  const waterMode = (operation_mode) => call("water_heater.set_operation_mode", water, { operation_mode });
+  const heatTimes = (temperature, primary) => [["30 minutes", "00:30:00"], ["1 hour", "01:00:00"], ["2 hours", "02:00:00"], ["3 hours", "03:00:00"]]
+    .map(([label, t]) => ({ label, ...(primary === t ? { style: "primary" } : {}), action: heatOn(t, temperature) }));
+
+  const heatBoost = sibling(me, "Heating_Boost", "binary_sensor");
+  const waterBoost = sibling(waterEntry, "Hotwater_Boost", "binary_sensor");
+  const connection = onDevice("Availability");
+  const battery = onDevice("Battery");
+  const buttons = {
+    top_right: {
+      icon: "mdi:radiator", label: "Boost", color: "grey",
+      entity, attribute: "hvac_action", active_values: ["heating"], active_color: "#f5a623",
+      ...(heatBoost ? { boost_entity: heatBoost, boost_color: "#e53935" } : {}),
+      ...(heatEnds ? { countdown_entity: heatEnds } : {}),
+      tap_action: { action: "menu", title: `Boost heating to ${warm}\u00b0`, options: [
+        ...heatTimes(warm), { label: "Cancel boost", style: "danger", action: heatOff }] },
+      hold_action: heatOff,
+    },
+    left: { tap_action: {
+      action: "menu", title: "Back to schedule?", close_label: "Cancel",
+      text: water ? "Cancels any heating and hot water boosts and sets both back to their schedules."
+        : "Cancels any boost and sets the heating back to its schedule.",
+      options: [{ label: "Confirm", style: "danger", actions: [heatOff, ...(water ? [waterOff] : []), mode("auto"), ...(water ? [waterMode("eco")] : [])] }],
+    } },
+    middle: {
+      tap_action: { action: "menu", title: "Turn off", text: "Stays off until you turn it back on, or use the back button to return to the schedule.", options: [
+        { label: "Heating off", action: mode("off") },
+        ...(water ? [
+          { label: "Hot water off", action: waterMode("off") },
+          { label: "Both off", style: "danger", actions: [mode("off"), waterMode("off")] },
+        ] : []),
+      ] },
+      hold_action: { action: "more-info" },
+    },
+    right: { tap_action: { action: "menu", title: "Boost heating to $target\u00b0", options: heatTimes("$target", "01:00:00") } },
+  };
+  if (water) {
+    const waterState = sibling(waterEntry, "Hotwater_State", "binary_sensor");
+    buttons.top_left = {
+      icon: "mdi:water", label: "Boost", color: "grey",
+      ...(waterState ? { entity: waterState, active_color: "#f5a623" } : {}),
+      ...(waterBoost ? { boost_entity: waterBoost, boost_color: "#e53935" } : {}),
+      ...(waterEnds ? { countdown_entity: waterEnds } : {}),
+      tap_action: { action: "menu", title: "Boost hot water", options: [
+        { label: "30 minutes", action: waterOn("00:30:00") },
+        { label: "1 hour", action: waterOn("01:00:00") },
+        { label: "2 hours", action: waterOn("02:00:00") },
+        { label: "Cancel boost", style: "danger", action: waterOff },
+      ] },
+      hold_action: waterOff,
+    };
+  }
+  return {
+    source: "hive", extended,
+    config: {
+      entity, dial_mode: "confirm", confirm_hint: "Tap \u2713 to boost",
+      ...(connection ? { connection_entity: connection } : {}),
+      ...(battery ? { battery_entity: battery } : {}),
+      ...(schedule.length ? { schedule } : {}),
+      buttons,
+    },
+  };
+}
+
+function genericConfig(hass, entity) {
+  const a = hass.states[entity]?.attributes || {};
+  const device = hass.entities?.[entity]?.device_id;
+  const mine = device ? Object.values(hass.entities).filter((e) => e.device_id === device && hass.states[e.entity_id]).map((e) => e.entity_id) : [];
+  const find = (domain, cls) => mine.find((id) => id.startsWith(`${domain}.`) && (!cls || hass.states[id].attributes.device_class === cls));
+  const battery = find("sensor", "battery");
+  const connection = find("binary_sensor", "connectivity");
+  const water = find("water_heater");
+  const waterModes = (water && hass.states[water].attributes.operation_list) || [];
+  const presets = a.preset_modes || [];
+  const modes = a.hvac_modes || [];
+  const buttons = {};
+  if (waterModes.length) {
+    buttons.top_left = {
+      icon: "mdi:water", label: "Hot water", color: "grey",
+      tap_action: { action: "menu", title: "Hot water", options: waterModes.map((m) => ({
+        label: pretty(m), action: call("water_heater.set_operation_mode", water, { operation_mode: m }) })) },
+    };
+  }
+  if (presets.length) {
+    buttons.top_right = {
+      icon: "mdi:tune-variant", label: "Preset", color: "grey",
+      entity, attribute: "hvac_action", active_values: ["heating"], active_color: "#f5a623",
+      tap_action: { action: "menu", title: "Preset", options: presets.map((p) => ({
+        label: pretty(p), action: call("climate.set_preset_mode", entity, { preset_mode: p }) })) },
+    };
+  }
+  if (modes.length) {
+    buttons.middle = {
+      tap_action: { action: "menu", title: "Mode", options: modes.map((m) => ({
+        label: MODE_LABELS[m] || pretty(m), action: call("climate.set_hvac_mode", entity, { hvac_mode: m }) })) },
+      hold_action: { action: "more-info" },
+    };
+  }
+  return {
+    source: "generic", extended: false,
+    config: {
+      entity, dial_mode: "confirm",
+      ...(connection ? { connection_entity: connection } : {}),
+      ...(battery ? { battery_entity: battery } : {}),
+      ...(Object.keys(buttons).length ? { buttons } : {}),
+    },
+  };
+}
+
+async function autoSetup(hass, entity) {
+  if (!hass?.states?.[entity]) return undefined;
+  const hive = hass.entities?.[entity]?.platform === "hive" ? hiveConfig(hass, entity, await hiveEntities(hass)) : undefined;
+  return hive || genericConfig(hass, entity);
+}
+
+/* The keys automatic setup fills in. Everything else (title, colours, limits...) is left alone. */
+const AUTO_KEYS = ["dial_mode", "confirm_hint", "connection_entity", "battery_entity", "schedule"];
+
+/* Move a config from one thermostat's automatic setup to another's, keeping anything changed by hand. */
+function moveSetup(config, from, to) {
+  const out = { ...config };
+  const swap = (obj, key, a, b) => {
+    if (obj[key] !== undefined && !sameJson(obj[key], a?.[key])) return;
+    if (b?.[key] === undefined) delete obj[key];
+    else obj[key] = b[key];
+  };
+  for (const k of AUTO_KEYS) swap(out, k, from, to);
+  out.buttons = { ...(config.buttons || {}) };
+  for (const k of Object.keys(POS)) swap(out.buttons, k, from?.buttons, to?.buttons);
+  if (!Object.keys(out.buttons).length) delete out.buttons;
+  return out;
+}
+
+/* "setup: auto" in a config: fill in the automatic parts, with anything written by hand on top. */
+function fillSetup(config, to) {
+  const { setup, ...own } = config;
+  const buttons = { ...(to.buttons || {}), ...(own.buttons || {}) };
+  return { ...to, ...own, ...(Object.keys(buttons).length ? { buttons } : {}) };
+}
+
+/* Replace the whole setup, whatever was there. */
+function applySetup(config, to) {
+  const out = { ...config };
+  for (const k of [...AUTO_KEYS, "centre_tap", "buttons", "setup"]) delete out[k];
+  return { ...out, ...to };
+}
+
 class SquareThermostatCard extends HTMLElement {
-  static getStubConfig(hass) {
-    const e = Object.keys(hass?.states || {}).find((k) => k.startsWith("climate."));
-    return { entity: e || "climate.thermostat" };
+  /* Start with a thermostat that can be set up fully, so adding the card is usually all there is to do. */
+  static async getStubConfig(hass) {
+    const ids = Object.keys(hass?.states || {}).filter((k) => k.startsWith("climate."));
+    const all = await hiveEntities(hass || {});
+    const hive = all.filter((e) => e.entity_id.startsWith("climate."));
+    const zones = hive.filter((e) => String(e.unique_id).endsWith("-heating"));
+    /* With several zones, prefer the thermostat that also runs the hot water. */
+    const main = zones.find((z) => z.device_id && all.some((e) => e.device_id === z.device_id && e.entity_id.startsWith("water_heater.")))
+      || zones[0] || hive[0];
+    const entity = main?.entity_id || ids[0];
+    if (!entity) return { entity: "climate.thermostat" };
+    return (await autoSetup(hass, entity)).config;
   }
 
-  static getConfigForm() {
-    const color = (name) => ({ name, selector: { ui_color: { include_none: true } } });
-    const corner = (name, title, icon) => ({
-      type: "expandable", name, title, icon,
-      schema: [
-        { type: "grid", name: "", schema: [
-          { name: "icon", selector: { icon: {} } },
-          { name: "label", selector: { text: {} } },
-        ] },
-        color("color"),
-        { name: "entity", selector: { entity: {} } },
-        { type: "grid", name: "", schema: [
-          { name: "active_values", selector: { text: { multiple: true } } },
-          color("active_color"),
-        ] },
-        { type: "grid", name: "", schema: [
-          { name: "boost_entity", selector: { entity: {} } },
-          color("boost_color"),
-        ] },
-        { name: "countdown_entity", selector: { entity: { domain: ["sensor", "input_datetime"] } } },
-        { name: "tap_action", selector: { ui_action: {} } },
-        { name: "hold_action", selector: { ui_action: {} } },
-      ],
-    });
-    const bottomBtn = (name, title, icon) => ({
-      type: "expandable", name, title, icon,
-      schema: [
-        { type: "grid", name: "", schema: [{ name: "icon", selector: { icon: {} } }, color("color")] },
-        { name: "tap_action", selector: { ui_action: {} } },
-        { name: "hold_action", selector: { ui_action: {} } },
-      ],
-    });
-    const LABELS = {
-      entity: "Entity", name: "Title (optional)", dial_mode: "Dial behaviour", confirm_timeout: "Confirm time-out (seconds)",
-      accent_color: "Ring colour", idle_color: "Ring colour when idle", centre_tap: "Tapping the centre",
-      image: "Face image (optional)", schedule: "Schedule entities", show_next: "Show next change in the centre", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
-      connection_entity: "Connection entity", battery_entity: "Battery entity",
-      icon: "Icon", label: "Label", color: "Colour", active_values: "Active when state is", active_color: "Active colour",
-      boost_entity: "Boosted when on", boost_color: "Boosted colour", countdown_entity: "Countdown (timestamp sensor)",
-      tap_action: "Tap action", hold_action: "Hold action",
-    };
-    const HELP = {
-      dial_mode: "Set: send the new target when you let go. Confirm: turn the dial, then press \u2713.",
-      entity: "", active_values: "Leave empty for on / heat / heating / active / open",
-      countdown_entity: "Shows the time left while this timestamp is in the future",
-      image: "e.g. /local/my-thermostat.png",
-      schedule: "Entities with Now / Next / Later attributes (e.g. Hive's thermostat and hot water mode sensors). Tap the centre to see them.",
-    };
-    return {
-      schema: [
-        { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
-        { name: "name", selector: { text: {} } },
-        { name: "dial_mode", selector: { select: { mode: "dropdown", options: [
-          { value: "set", label: "Set on release" }, { value: "confirm", label: "Turn, then confirm with \u2713" }] } } },
-        { type: "grid", name: "", schema: [color("accent_color"), color("idle_color")] },
-        { type: "expandable", name: "", title: "Status under the dial", icon: "mdi:wifi", schema: [
-          { name: "connection_entity", selector: { entity: {} } },
-          { name: "battery_entity", selector: { entity: { domain: "sensor", device_class: "battery" } } },
-        ] },
-        { type: "expandable", name: "", title: "Schedule", icon: "mdi:calendar-clock", schema: [
-          { name: "schedule", selector: { entity: { multiple: true } } },
-          { name: "show_next", default: true, selector: { boolean: {} } },
-        ] },
-        { type: "expandable", name: "buttons", title: "Buttons", icon: "mdi:gesture-tap-button", schema: [
-          corner("top_left", "Top left", "mdi:arrow-top-left"),
-          corner("top_right", "Top right", "mdi:arrow-top-right"),
-          bottomBtn("left", "Bottom left (\u21b6)", "mdi:undo-variant"),
-          bottomBtn("middle", "Bottom middle (\u2630)", "mdi:menu"),
-          bottomBtn("right", "Bottom right (\u2713)", "mdi:check-bold"),
-        ] },
-        { type: "expandable", name: "", title: "Advanced", icon: "mdi:tune", schema: [
-          { type: "grid", name: "", schema: [
-            { name: "min", selector: { number: { mode: "box", step: 0.5 } } },
-            { name: "max", selector: { number: { mode: "box", step: 0.5 } } },
-            { name: "step", selector: { number: { mode: "box", step: 0.1, min: 0.1 } } },
-            { name: "confirm_timeout", selector: { number: { mode: "box", min: 3, max: 120 } } },
-          ] },
-          { name: "centre_tap", selector: { select: { mode: "dropdown", options: [
-            { value: "more-info", label: "Show details" }, { value: "schedule", label: "Show schedule" }, { value: "none", label: "Nothing" }] } } },
-          { name: "image", selector: { text: {} } },
-          { name: "show_button_icons", selector: { boolean: {} } },
-        ] },
-      ],
-      computeLabel: (s) => LABELS[s.name] ?? undefined,
-      computeHelper: (s) => HELP[s.name] || undefined,
-    };
+  static getConfigElement() {
+    return document.createElement("square-thermostat-card-editor");
   }
 
   setConfig(config) {
     if (!config || !config.entity) throw new Error("Please set a climate entity");
+    this._auto = config.setup === "auto" ? config : undefined;
+    this._applyConfig(config);
+  }
+
+  /* Resolve "setup: auto" as soon as the thermostat is known. */
+  async _runAuto() {
+    const config = this._auto;
+    if (!config || !this._hass.states[config.entity]) return;
+    this._auto = undefined;
+    const found = await autoSetup(this._hass, config.entity);
+    if (found && this._source === config) this._applyConfig(fillSetup(config, found.config), config);
+  }
+
+  _applyConfig(config, source = config) {
+    this._source = source;
     const buttons = {};
     for (const k of Object.keys(POS)) {
       const user = (config.buttons || {})[k];
@@ -155,6 +301,7 @@ class SquareThermostatCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._config) return;
+    if (this._auto) this._runAuto();
     this._render();
   }
 
@@ -685,7 +832,317 @@ class SquareThermostatCard extends HTMLElement {
   }
 }
 
+/* ---------- visual editor ---------- */
+const BUTTONS = ["top_left", "top_right", "left", "middle", "right"];
+const HIVE_COMPONENT = "https://github.com/Pyhass/Hive-Custom-Component";
+const actionKey = (i) => (i ? `action_${i + 1}` : "action");
+const optionActions = (o) => o.actions || (o.action ? [o.action] : []);
+
+/* Drop emptied fields, so clearing one in the form removes it from the config. */
+const tidy = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== ""));
+
+/* The form needs flat fields: a menu becomes tap_type + menu, and its options get one field per action. */
+function buttonToForm(b) {
+  if (!b) return { tap_type: "action" };
+  const { tap_action, ...rest } = b;
+  if (tap_action?.action !== "menu") return { ...rest, tap_type: "action", ...(tap_action ? { tap_action } : {}) };
+  const { action, options, ...menu } = tap_action;
+  return { ...rest, tap_type: "menu", menu: { ...menu, options: (options || []).map((o) => {
+    const { action: _a, actions: _b, ...other } = o;
+    return { ...other, ...Object.fromEntries(optionActions(o).map((x, i) => [actionKey(i), x])) };
+  }) } };
+}
+function buttonFromForm(f) {
+  const { tap_type, menu, tap_action, ...rest } = f;
+  const out = tidy(rest);
+  if (tap_type === "menu") {
+    const { options, ...m } = menu || {};
+    out.tap_action = { action: "menu", ...tidy(m), options: (options || []).map((o) => {
+      const other = {}, acts = [];
+      for (const [k, v] of Object.entries(tidy(o))) {
+        const n = k === "action" ? 1 : Number(k.match(/^action_(\d+)$/)?.[1]);
+        if (n) acts.push([n, v]);
+        else other[k] = v;
+      }
+      const list = acts.sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+      return { ...other, ...(list.length > 1 ? { actions: list } : list.length ? { action: list[0] } : {}) };
+    }) };
+  } else if (tap_action) {
+    out.tap_action = tap_action;
+  }
+  return out;
+}
+function configToForm(c) {
+  const f = { ...c, buttons: Object.fromEntries(BUTTONS.map((k) => [k, buttonToForm(c.buttons?.[k])])) };
+  if (c.schedule) f.schedule = c.schedule.map((x) => (typeof x === "string" ? x : x?.entity)).filter(Boolean);
+  return f;
+}
+/* Anything the form didn't change keeps its original config, including options the form doesn't show. */
+function formToConfig(f, old) {
+  const before = configToForm(old);
+  const out = { ...f };
+  const buttons = { ...(old.buttons || {}) };
+  for (const k of BUTTONS) {
+    const now = f.buttons?.[k];
+    if (!now || sameJson(now, before.buttons[k])) continue;
+    const b = buttonFromForm(now);
+    if (Object.keys(b).length) buttons[k] = b;
+    else delete buttons[k];
+  }
+  if (Object.keys(buttons).length) out.buttons = buttons;
+  else delete out.buttons;
+  if (f.schedule?.length) {
+    out.schedule = f.schedule.map((id) => (old.schedule || []).find((x) => (x?.entity || x) === id) || id);
+  } else {
+    delete out.schedule;
+  }
+  for (const k of Object.keys(out)) if (out[k] === undefined || out[k] === "" || out[k] === null) delete out[k];
+  return out;
+}
+
+const LABELS = {
+  entity: "Entity", name: "Title (optional)", dial_mode: "Dial behaviour", confirm_timeout: "Confirm time-out (seconds)",
+  accent_color: "Ring colour", idle_color: "Ring colour when idle", centre_tap: "Tapping the centre", confirm_hint: "Hint under a turned dial",
+  image: "Face image (optional)", schedule: "Schedule entities", show_next: "Show next change in the centre", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
+  connection_entity: "Connection entity", battery_entity: "Battery entity",
+  icon: "Icon", label: "Label", color: "Colour", attribute: "Attribute (instead of the state)", active_values: "Active when state is", active_color: "Active colour",
+  boost_entity: "Boosted when on", boost_color: "Boosted colour", countdown_entity: "Countdown (timestamp sensor)",
+  tap_type: "When tapped", tap_action: "Tap action", hold_action: "Hold action",
+  title: "Menu title", text: "Message under the title (optional)", close_label: "Close button text", options: "Menu buttons",
+};
+const HELP = {
+  dial_mode: "Set: send the new target when you let go. Confirm: turn the dial, then press \u2713.",
+  active_values: "Leave empty for on / heat / heating / active / open",
+  countdown_entity: "Shows the time left while this timestamp is in the future",
+  image: "e.g. /local/my-thermostat.png",
+  schedule: "Entities with Now / Next / Later attributes (e.g. the mode sensors from the Hive Custom Component). Tap the centre to see them.",
+  title: "$target shows the temperature on the dial",
+};
+
+function editorSchema(form) {
+  const color = (name) => ({ name, selector: { ui_color: { include_none: true } } });
+  const taps = (b) => {
+    const steps = Math.max(1, ...(b.menu?.options || []).map((o) => Object.keys(o).filter((k) => /^action(_\d+)?$/.test(k)).length));
+    const fields = {
+      label: { label: "Button text", required: true, selector: { text: {} } },
+      style: { label: "Look", selector: { select: { mode: "dropdown", options: [
+        { value: "primary", label: "Green" }, { value: "danger", label: "Red" }] } } },
+    };
+    for (let i = 0; i <= steps; i++) {
+      fields[actionKey(i)] = { label: i ? `Then (optional, step ${i + 1})` : "What it does", selector: { ui_action: { default_action: "none" } } };
+    }
+    return [
+      { name: "tap_type", selector: { select: { mode: "dropdown", options: [
+        { value: "action", label: "Do one thing" }, { value: "menu", label: "Open a menu" }] } } },
+      b.tap_type === "menu"
+        ? { type: "expandable", name: "menu", title: "Menu", icon: "mdi:format-list-bulleted", expanded: true, schema: [
+          { name: "title", selector: { text: {} } },
+          { name: "text", selector: { text: {} } },
+          { name: "options", selector: { object: { multiple: true, label_field: "label", fields } } },
+          { name: "close_label", selector: { text: {} } },
+        ] }
+        : { name: "tap_action", selector: { ui_action: {} } },
+      { name: "hold_action", selector: { ui_action: {} } },
+    ];
+  };
+  const corner = (name, title, icon) => ({
+    type: "expandable", name, title, icon,
+    schema: [
+      { type: "grid", name: "", schema: [
+        { name: "icon", selector: { icon: {} } },
+        { name: "label", selector: { text: {} } },
+      ] },
+      color("color"),
+      { name: "entity", selector: { entity: {} } },
+      ...(form.buttons[name].entity ? [{ name: "attribute", selector: { attribute: { entity_id: form.buttons[name].entity } } }] : []),
+      { type: "grid", name: "", schema: [
+        { name: "active_values", selector: { text: { multiple: true } } },
+        color("active_color"),
+      ] },
+      { type: "grid", name: "", schema: [
+        { name: "boost_entity", selector: { entity: {} } },
+        color("boost_color"),
+      ] },
+      { name: "countdown_entity", selector: { entity: { domain: ["sensor", "input_datetime"] } } },
+      ...taps(form.buttons[name]),
+    ],
+  });
+  const bottomBtn = (name, title, icon) => ({
+    type: "expandable", name, title, icon,
+    schema: [
+      { type: "grid", name: "", schema: [{ name: "icon", selector: { icon: {} } }, color("color")] },
+      ...taps(form.buttons[name]),
+    ],
+  });
+  return [
+    { name: "entity", required: true, selector: { entity: { domain: "climate" } } },
+    { name: "name", selector: { text: {} } },
+    { name: "dial_mode", selector: { select: { mode: "dropdown", options: [
+      { value: "set", label: "Set on release" }, { value: "confirm", label: "Turn, then confirm with \u2713" }] } } },
+    { type: "grid", name: "", schema: [color("accent_color"), color("idle_color")] },
+    { type: "expandable", name: "", title: "Status under the dial", icon: "mdi:wifi", schema: [
+      { name: "connection_entity", selector: { entity: {} } },
+      { name: "battery_entity", selector: { entity: { domain: "sensor", device_class: "battery" } } },
+    ] },
+    { type: "expandable", name: "", title: "Schedule", icon: "mdi:calendar-clock", schema: [
+      { name: "schedule", selector: { entity: { multiple: true } } },
+      { name: "show_next", default: true, selector: { boolean: {} } },
+    ] },
+    { type: "expandable", name: "buttons", title: "Buttons", icon: "mdi:gesture-tap-button", schema: [
+      corner("top_left", "Top left", "mdi:arrow-top-left"),
+      corner("top_right", "Top right", "mdi:arrow-top-right"),
+      bottomBtn("left", "Bottom left (\u21b6)", "mdi:undo-variant"),
+      bottomBtn("middle", "Bottom middle (\u2630)", "mdi:menu"),
+      bottomBtn("right", "Bottom right (\u2713)", "mdi:check-bold"),
+    ] },
+    { type: "expandable", name: "", title: "Advanced", icon: "mdi:tune", schema: [
+      { type: "grid", name: "", schema: [
+        { name: "min", selector: { number: { mode: "box", step: 0.5 } } },
+        { name: "max", selector: { number: { mode: "box", step: 0.5 } } },
+        { name: "step", selector: { number: { mode: "box", step: 0.1, min: 0.1 } } },
+        { name: "confirm_timeout", selector: { number: { mode: "box", min: 3, max: 120 } } },
+      ] },
+      { name: "confirm_hint", selector: { text: {} } },
+      { name: "centre_tap", selector: { select: { mode: "dropdown", options: [
+        { value: "more-info", label: "Show details" }, { value: "schedule", label: "Show schedule" }, { value: "none", label: "Nothing" }] } } },
+      { name: "image", selector: { text: {} } },
+      { name: "show_button_icons", selector: { boolean: {} } },
+    ] },
+  ];
+}
+
+class SquareThermostatCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._render();
+    this._findSetup();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._form) this._form.hass = hass;
+    this._findSetup();
+  }
+
+  /* Look up what automatic setup would give for the chosen thermostat. */
+  async _findSetup() {
+    const entity = this._config?.entity;
+    if (!this._hass || !entity || this._setupFor === entity || !this._hass.states[entity]) return;
+    this._setupFor = entity;
+    this._setup = undefined;
+    const setup = await autoSetup(this._hass, entity);
+    if (this._setupFor !== entity) return;
+    this._setup = setup;
+    if (setup && this._config.setup === "auto") this._change(fillSetup(this._config, setup.config));
+    else this._renderNotice();
+  }
+
+  _change(config) {
+    this._config = config;
+    this._render();
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+  }
+
+  async _formChanged(value) {
+    const old = this._config;
+    const config = formToConfig(value, old);
+    if (sameJson(config, old)) return;
+    this._change(config);
+    if (!config.entity || config.entity === old.entity) return;
+    /* A different thermostat: bring the automatic parts along, keep the rest. */
+    const [from, to] = await Promise.all([autoSetup(this._hass, old.entity), autoSetup(this._hass, config.entity)]);
+    if (to && this._config.entity === config.entity) this._change(moveSetup(this._config, from?.config, to.config));
+  }
+
+  async _loadForm() {
+    /* ha-form is loaded on demand; opening a built-in card's editor pulls it in. */
+    if (customElements.get("ha-form")) return;
+    const helpers = await window.loadCardHelpers?.();
+    helpers?.createCardElement({ type: "button" });
+    await customElements.whenDefined("hui-button-card");
+    await customElements.get("hui-button-card").getConfigElement();
+  }
+
+  async _build() {
+    this._building = true;
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = `
+      <style>
+        .notice { display: none; border: 1px solid var(--divider-color); border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+        .notice.show { display: block; }
+        .head { font-weight: 500; }
+        .body, .tip { color: var(--secondary-text-color); font-size: 14px; line-height: 1.4; margin-top: 4px; }
+        .tip:empty, .head:empty { display: none; }
+        a { color: var(--primary-color); }
+        button { margin-top: 10px; padding: 8px 16px; border: none; border-radius: 99px; cursor: pointer; font: inherit; font-weight: 500;
+                 background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        button[hidden] { display: none; }
+      </style>
+      <div class="notice"><div class="head"></div><div class="body"></div><button type="button"></button><div class="tip"></div></div>
+      <div class="form"></div>`;
+    root.querySelector("button").addEventListener("click", () => {
+      if (this._setup) this._change(applySetup(this._config, this._setup.config));
+    });
+    await this._loadForm();
+    const form = document.createElement("ha-form");
+    form.computeLabel = (s) => LABELS[s.name] ?? s.title;
+    form.computeHelper = (s) => HELP[s.name];
+    form.addEventListener("value-changed", (ev) => {
+      ev.stopPropagation();
+      this._formChanged(ev.detail.value);
+    });
+    root.querySelector(".form").appendChild(form);
+    this._form = form;
+    this._render();
+  }
+
+  _render() {
+    if (!this._form) {
+      if (!this._building) this._build();
+      return;
+    }
+    const data = configToForm(this._config);
+    const schema = editorSchema(data);
+    this._form.hass = this._hass;
+    this._form.data = data;
+    /* A new schema redraws the form, so only pass one when it really differs. */
+    if (!sameJson(schema, this._schema)) this._form.schema = this._schema = schema;
+    this._renderNotice();
+  }
+
+  _renderNotice() {
+    const root = this.shadowRoot;
+    if (!root || !this._config) return;
+    const s = this._setupFor === this._config.entity ? this._setup : undefined;
+    const box = root.querySelector(".notice");
+    box.classList.toggle("show", !!s);
+    if (!s) return;
+    const hive = s.source === "hive";
+    const done = sameJson(applySetup(this._config, s.config), this._config);
+    root.querySelector(".head").textContent = hive ? "Hive thermostat found" : "Automatic setup";
+    root.querySelector(".body").textContent = done
+      ? "This card is set up for your thermostat. Change anything you like below."
+      : hive
+        ? "Fill in the boost menus, status and sensors from your Hive. This replaces the card's current buttons."
+        : "Fill in the menus and sensors this thermostat offers. This replaces the card's current buttons.";
+    const btn = root.querySelector("button");
+    btn.hidden = done;
+    btn.textContent = hive ? "Set up from Hive" : "Set up for me";
+    const tip = root.querySelector(".tip");
+    tip.textContent = "";
+    if (hive && !s.extended) {
+      const link = document.createElement("a");
+      link.href = HIVE_COMPONENT;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = "Hive Custom Component";
+      tip.append("Want boost countdowns, the schedule and connection status too? Install the ", link, ", then set the card up again.");
+    }
+  }
+}
+
 if (!customElements.get("square-thermostat-card")) {
+  customElements.define("square-thermostat-card-editor", SquareThermostatCardEditor);
   customElements.define("square-thermostat-card", SquareThermostatCard);
   window.customCards = window.customCards || [];
   window.customCards.push({
@@ -693,6 +1150,9 @@ if (!customElements.get("square-thermostat-card")) {
     name: "Square Thermostat Card",
     description: "A square smart-thermostat face with a draggable target ring and configurable buttons.",
     preview: true,
+    getEntitySuggestion: (_hass, entityId) => (entityId.startsWith("climate.")
+      ? { config: { type: "custom:square-thermostat-card", entity: entityId, setup: "auto" } } : null),
+    documentationURL: "https://github.com/cooper645/square-thermostat-card",
   });
   console.info(`%c SQUARE-THERMOSTAT-CARD %c ${VERSION} `, "background:#f5a623;color:#000;font-weight:700", "background:#333;color:#fff");
 }
