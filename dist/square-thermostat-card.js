@@ -4,7 +4,7 @@
  * read-out and configurable buttons. Draws its own face, or uses an image.
  * MIT licence.
  */
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 
 const DEFAULT_BUTTONS = {
   left: { icon: "mdi:undo-variant", color: "#e5483d", tap_action: { action: "none" } },
@@ -189,12 +189,14 @@ class SquareThermostatCard extends HTMLElement {
     this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
   }
 
-  /* ---------- build once ---------- */
+  /* ---------- build once ----------
+   * Never put config values in the template below: they could contain HTML.
+   * Set them on the finished elements instead (see "config values"). */
   _build() {
     const c = this._config;
     const root = this.shadowRoot || this.attachShadow({ mode: "open" });
     const face = c.image
-      ? `<img class="photo" src="${c.image}" alt="">`
+      ? `<img class="photo" alt="">`
       : `<svg class="face" viewBox="0 0 100 100" aria-hidden="true">
           <defs>
             <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
@@ -272,22 +274,34 @@ class SquareThermostatCard extends HTMLElement {
             <path class="hit" fill="none" stroke="transparent" stroke-width="12" d="${this._arc(START - 8, START + SWEEP + 8)}"/>
             <circle class="knobdot" r="3.1" fill="#ffffff" stroke="rgba(0,0,0,0.25)" stroke-width="0.6"/>
           </svg>
-          ${c.name ? `<div class="name">${c.name}</div>` : ""}
+          ${c.name ? `<div class="name"></div>` : ""}
           <div class="centre"><div class="label"></div><div class="big"></div><div class="sub"></div><div class="nx"></div></div>
           ${Object.entries(c.buttons).map(([k, b]) => {
             const [x, y] = POS[k];
             const corner = k.startsWith("top");
             const hideIcon = !corner && !c.show_button_icons;
             if (b.status) {
-              const bg = b.mask ? `background:${b.mask};box-shadow:0 0 2cqw 1.6cqw ${b.mask};` : "";
-              return `<div class="btn status" data-key="${k}" style="left:${x}%;top:${y}%;${bg}">${b.status.map((_, i) => `<div class="st" data-i="${i}"><ha-icon></ha-icon><span></span></div>`).join("")}</div>`;
+              return `<div class="btn status" data-key="${k}" style="left:${x}%;top:${y}%">${b.status.map((_, i) => `<div class="st" data-i="${i}"><ha-icon></ha-icon><span></span></div>`).join("")}</div>`;
             }
             return `<div class="btn ${corner ? "corner" : ""} ${hideIcon ? "noicon" : ""}" data-key="${k}" style="left:${x}%;top:${y}%">
-                      <ha-icon icon="${b.icon || "mdi:circle-outline"}"></ha-icon>${corner ? `<div class="cd"></div>` : ""}</div>`;
+                      <ha-icon></ha-icon>${corner ? `<div class="cd"></div>` : ""}</div>`;
           }).join("")}
           <div class="menu"></div>
         </div>
       </ha-card>`;
+
+    /* config values */
+    if (c.image) root.querySelector(".photo").setAttribute("src", c.image);
+    if (c.name) root.querySelector(".name").textContent = c.name;
+    for (const el of root.querySelectorAll(".btn")) {
+      const b = c.buttons[el.dataset.key];
+      if (!b.status) {
+        el.querySelector("ha-icon").setAttribute("icon", b.icon || "mdi:circle-outline");
+      } else if (b.mask) {
+        el.style.background = b.mask;
+        el.style.boxShadow = `0 0 2cqw 1.6cqw ${b.mask}`;
+      }
+    }
 
     this._els = {
       value: root.querySelector(".value"),
