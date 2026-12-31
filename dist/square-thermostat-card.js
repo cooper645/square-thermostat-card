@@ -4,7 +4,7 @@
  * read-out and configurable buttons. Draws its own face, or uses an image.
  * MIT licence.
  */
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 const DEFAULT_BUTTONS = {
   left: { icon: "mdi:undo-variant", color: "#e5483d", tap_action: { action: "none" } },
@@ -208,6 +208,29 @@ async function autoSetup(hass, entity) {
   return hive || genericConfig(hass, entity);
 }
 
+/* Hive's holiday mode covers the whole home, so its sensor sits on the hub. Match it to the
+ * thermostat by Hive account. It needs no config, so existing cards get it too. */
+function hiveHoliday(hass, entity) {
+  const me = hass.entities?.[entity];
+  if (me?.platform !== "hive") return undefined;
+  const account = (e) => {
+    const d = hass.devices?.[e?.device_id];
+    return d?.primary_config_entry || d?.config_entries?.[0];
+  };
+  const found = Object.values(hass.entities).filter((e) =>
+    e.platform === "hive" && e.translation_key === "holiday_mode" && hass.states[e.entity_id]);
+  const mine = found.length > 1 ? found.find((e) => account(e) && account(e) === account(me)) : found[0];
+  const so = mine && hass.states[mine.entity_id];
+  if (!so || !["scheduled", "active"].includes(so.state)) return undefined;
+  const time = (v) => { const t = v ? new Date(v) : undefined; return t && !isNaN(t) ? t : undefined; };
+  return {
+    active: so.state === "active", start: time(so.attributes.start), end: time(so.attributes.end),
+    /* Hive only needs telling which account when there are several. */
+    cancel: hass.services?.hive?.cancel_holiday_mode
+      ? callData("hive.cancel_holiday_mode", found.length > 1 ? { config_entry_id: account(mine) } : {}) : undefined,
+  };
+}
+
 /* The keys automatic setup fills in. Everything else (title, colours, limits...) is left alone. */
 const AUTO_KEYS = ["dial_mode", "confirm_hint", "connection_entity", "battery_entity", "schedule"];
 
@@ -387,6 +410,10 @@ class SquareThermostatCard extends HTMLElement {
         .menu .sr .v { font-weight: 600; }
         .menu .sr .t { color: rgba(255,255,255,0.8); }
         .menu .sr.now .v { color: #f5a623; }
+        .hol { position: absolute; left: 50%; top: ${c.name ? 11.6 : 7.5}cqw; transform: translateX(-50%); max-width: 56cqw; display: flex; align-items: center; gap: 1cqw;
+               font-size: 3.6cqw; font-weight: 600; line-height: 1.2; color: #7fd6c2; white-space: nowrap; pointer-events: none; }
+        .hol[hidden] { display: none; }
+        .hol ha-icon { --mdc-icon-size: 5cqw; display: flex; }
         .btn { position: absolute; transform: translate(-50%, -50%); width: 15cqw; height: 15cqw; border-radius: 50%;
                display: flex; align-items: center; justify-content: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
         .btn:active { background: rgba(255,255,255,0.08); }
@@ -408,6 +435,9 @@ class SquareThermostatCard extends HTMLElement {
         .menu .opt:active { background: rgba(255,255,255,0.25); }
         .menu .opt.danger { background: rgba(229,72,61,0.25); color: #ffb3ad; }
         .menu .mx { color: rgba(255,255,255,0.75); font-size: 3.6cqw; text-align: center; max-width: 66cqw; line-height: 1.35; margin: -0.5cqw 0 1.2cqw; }
+        .menu.tight { gap: 1.7cqw; }
+        .menu.tight .opt { padding: 2cqw 4cqw; }
+        .menu.tight .mt { margin-bottom: 0; }
         .menu .opt.primary { background: rgba(47,179,90,0.3); color: #c8f5d6; }
         .menu .opt.close { background: none; color: rgba(255,255,255,0.6); font-size: 3.8cqw; }
         .name { position: absolute; left: 0; right: 0; top: 6.5cqw; text-align: center; font-size: 3.6cqw; color: rgba(255,255,255,0.55); pointer-events: none; }
@@ -422,6 +452,7 @@ class SquareThermostatCard extends HTMLElement {
             <circle class="knobdot" r="3.1" fill="#ffffff" stroke="rgba(0,0,0,0.25)" stroke-width="0.6"/>
           </svg>
           ${c.name ? `<div class="name"></div>` : ""}
+          <div class="hol" hidden><ha-icon icon="mdi:palm-tree"></ha-icon><span></span></div>
           <div class="centre"><div class="label"></div><div class="big"></div><div class="sub"></div><div class="nx"></div></div>
           ${Object.entries(c.buttons).map(([k, b]) => {
             const [x, y] = POS[k];
@@ -462,6 +493,7 @@ class SquareThermostatCard extends HTMLElement {
       btns: [...root.querySelectorAll(".btn")],
       menu: root.querySelector(".menu"),
       nx: root.querySelector(".nx"),
+      hol: root.querySelector(".hol"),
     };
     this._els.menu.addEventListener("click", (ev) => { if (ev.target === this._els.menu) this._closeMenu(); });
     this._wireDrag();
@@ -572,7 +604,7 @@ class SquareThermostatCard extends HTMLElement {
           return;
         }
         const tap = this._resolve(b.tap_action);
-        if (tap?.action === "menu") this._openMenu(tap, actionCfg.entity);
+        if (tap?.action === "menu") this._openMenu(this._withHoliday(tap, key), actionCfg.entity);
         else this._fire("hass-action", { config: { ...actionCfg, tap_action: tap }, action: "tap" });
         if (b.clears_staged ?? key === "right") this._clearStaged(false);
       });
@@ -620,6 +652,7 @@ class SquareThermostatCard extends HTMLElement {
   _openSchedule() {
     const m = this._els.menu;
     m.innerHTML = "";
+    m.classList.remove("tight");
     const t = document.createElement("div");
     t.className = "mt";
     t.textContent = this._config.schedule_title || "Schedule";
@@ -653,6 +686,27 @@ class SquareThermostatCard extends HTMLElement {
     m.classList.add("open");
   }
 
+  _holiday() {
+    return this._config.show_holiday === false ? undefined : hiveHoliday(this._hass, this._config.entity);
+  }
+
+  _holidayText(h) {
+    const { locale, config } = this._hass;
+    const day = (d) => d.toLocaleDateString(locale?.language, {
+      day: "numeric", month: "short", ...(locale?.time_zone === "server" && config?.time_zone ? { timeZone: config.time_zone } : {}) });
+    /* Hive can leave the dates out or keep old ones, so only show dates that make sense. */
+    const now = Date.now();
+    if (!h.end || h.end <= now) return h.active ? "Holiday mode on" : "Holiday scheduled";
+    if (h.active || !h.start || h.start <= now || h.start >= h.end) return `Holiday until ${day(h.end)}`;
+    return `Holiday ${day(h.start)} \u2013 ${day(h.end)}`;
+  }
+
+  /* While a holiday is scheduled or active, the bottom middle menu can cancel it. */
+  _withHoliday(menu, key) {
+    const cancel = key === "middle" ? this._holiday()?.cancel : undefined;
+    return cancel ? { ...menu, options: [...(menu.options || []), { label: "Cancel holiday", style: "danger", action: cancel }] } : menu;
+  }
+
   _clearStaged(update = true) {
     clearTimeout(this._stagedTimer);
     this._staged = undefined;
@@ -662,6 +716,8 @@ class SquareThermostatCard extends HTMLElement {
   _openMenu(menu, entity) {
     const m = this._els.menu;
     m.innerHTML = "";
+    /* A message and four or more buttons only fit when packed closer together. */
+    m.classList.toggle("tight", !!menu.text && (menu.options || []).length > 3);
     if (menu.title) {
       const t = document.createElement("div");
       t.className = "mt";
@@ -765,6 +821,7 @@ class SquareThermostatCard extends HTMLElement {
     if (!e) return;
     const c = this._config;
     if (!s) {
+      e.hol.hidden = true;
       e.label.textContent = "";
       e.big.textContent = "?";
       e.sub.textContent = c.entity;
@@ -802,8 +859,11 @@ class SquareThermostatCard extends HTMLElement {
       e.big.innerHTML = `${fmt(a.current_temperature, 0.1)}<sup>${sup}</sup>`;
       e.sub.textContent = off ? "" : `Set ${fmt(target, step)}\u00b0`;
     }
+    const hol = this._holiday();
+    e.hol.hidden = !hol;
+    if (hol) e.hol.querySelector("span").textContent = this._holidayText(hol);
     const sch = this._schedules()[0];
-    const nx = this._preview === undefined && this._staged === undefined && c.show_next !== false && sch ? this._slot(sch.entity, "Next") : null;
+    const nx = this._preview === undefined && this._staged === undefined && c.show_next !== false && !hol?.active && sch ? this._slot(sch.entity, "Next") : null;
     e.nx.textContent = nx ? `Next ${nx.value} at ${nx.from}` : "";
 
     for (const el of e.btns) {
@@ -903,7 +963,7 @@ function formToConfig(f, old) {
 const LABELS = {
   entity: "Entity", name: "Title (optional)", dial_mode: "Dial behaviour", confirm_timeout: "Confirm time-out (seconds)",
   accent_color: "Ring colour", idle_color: "Ring colour when idle", centre_tap: "Tapping the centre", confirm_hint: "Hint under a turned dial",
-  image: "Face image (optional)", schedule: "Schedule entities", show_next: "Show next change in the centre", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
+  image: "Face image (optional)", schedule: "Schedule entities", show_next: "Show next change in the centre", show_holiday: "Show Hive holiday mode", show_button_icons: "Show bottom-row icons", min: "Minimum", max: "Maximum", step: "Step",
   connection_entity: "Connection entity", battery_entity: "Battery entity",
   icon: "Icon", label: "Label", color: "Colour", attribute: "Attribute (instead of the state)", active_values: "Active when state is", active_color: "Active colour",
   boost_entity: "Boosted when on", boost_color: "Boosted colour", countdown_entity: "Countdown (timestamp sensor)",
@@ -916,10 +976,11 @@ const HELP = {
   countdown_entity: "Shows the time left while this timestamp is in the future",
   image: "e.g. /local/my-thermostat.png",
   schedule: "Entities with Now / Next / Later attributes (e.g. the mode sensors from the Hive Custom Component). Tap the centre to see them.",
+  show_holiday: "Shows the dates while a holiday is scheduled or active, and adds Cancel holiday to the \u2630 menu. Needs the Hive Custom Component 2026.12.1 or newer.",
   title: "$target shows the temperature on the dial",
 };
 
-function editorSchema(form) {
+function editorSchema(form, hive) {
   const color = (name) => ({ name, selector: { ui_color: { include_none: true } } });
   const taps = (b) => {
     const steps = Math.max(1, ...(b.menu?.options || []).map((o) => Object.keys(o).filter((k) => /^action(_\d+)?$/.test(k)).length));
@@ -987,6 +1048,7 @@ function editorSchema(form) {
     { type: "expandable", name: "", title: "Schedule", icon: "mdi:calendar-clock", schema: [
       { name: "schedule", selector: { entity: { multiple: true } } },
       { name: "show_next", default: true, selector: { boolean: {} } },
+      ...(hive ? [{ name: "show_holiday", default: true, selector: { boolean: {} } }] : []),
     ] },
     { type: "expandable", name: "buttons", title: "Buttons", icon: "mdi:gesture-tap-button", schema: [
       corner("top_left", "Top left", "mdi:arrow-top-left"),
@@ -1102,7 +1164,7 @@ class SquareThermostatCardEditor extends HTMLElement {
       return;
     }
     const data = configToForm(this._config);
-    const schema = editorSchema(data);
+    const schema = editorSchema(data, this._hass?.entities?.[this._config.entity]?.platform === "hive");
     this._form.hass = this._hass;
     this._form.data = data;
     /* A new schema redraws the form, so only pass one when it really differs. */
