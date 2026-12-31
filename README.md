@@ -16,6 +16,7 @@ Tap the centre to see the heating and hot water schedule:
 - Corner buttons change colour with state (for example grey = idle, amber = on, red = boosted) and can show a countdown
 - A status pill shows whether the device is connected and how much battery it has left
 - Shows the next scheduled change in the centre, and tapping the centre shows the schedule (Now / Next / Later) for heating and hot water
+- Shows Hive's holiday mode while one is scheduled or active, and can cancel it
 - Menus appear on top of the card face : pick a boost length, ask "Are you sure?" before an action, or run several actions in one tap
 - Draws its own face by default, or uses an image you supply
 - Plain JavaScript with no build step and no dependencies
@@ -55,6 +56,8 @@ For the full set of features, use the [**Hive Custom Component**](https://github
 
 The built-in Hive integration works too: you still get the boost, schedule and off menus and the battery, but not those three extras. If you install the custom component later, open the card's editor and press **Set up from Hive** to add them.
 
+**Holiday mode:** with version 2026.12.1 or newer of the custom component, a palm tree and the dates appear at the top of the card while a holiday is scheduled or active ("Holiday 3 Jul – 10 Jul", then "Holiday until 10 Jul"). If ☰ opens a menu, as it does after automatic setup, it also gets a **Cancel holiday** button for that time. There's nothing to set up, and it works on cards you already have. Set the dates in the Hive app. To hide it, turn off **Show Hive holiday mode** in the card's editor, under **Schedule**.
+
 The card finds Hive's entities by their internal IDs, so it doesn't matter if you've renamed them.
 
 ## Changing it in the visual editor
@@ -92,6 +95,7 @@ Every visual-editor setting is also a YAML option.
 | `centre_tap` | `more-info`, or `schedule` when a schedule is set | What tapping the centre does: `more-info`, `schedule` or `none` (`true`/`false` also work) |
 | `schedule` | – | List of entities with `Now` / `Next` / `Later` attributes (`"18 °C : 17:00 - 21:15"` or `"ON : 06:30 - 08:30"`). Each item is an entity ID or `{entity, name}` |
 | `show_next` | `true` | Show the first schedule's next change under the target |
+| `show_holiday` | `true` | Hive Custom Component 2026.12.1 or newer: show a scheduled or active holiday, and add **Cancel holiday** to the ☰ menu. While a holiday is active, the next scheduled change is hidden |
 | `min` / `max` / `step` | from the entity | Limits of the ring |
 | `accent_color` / `idle_color` | amber / bronze | Ring colour while heating and while idle |
 | `connection_entity`, `battery_entity` | – | Quick way to show the status pill under the dial |
